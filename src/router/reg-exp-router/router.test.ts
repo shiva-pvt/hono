@@ -354,3 +354,56 @@ describe('A regex parameter that has a named group', () => {
     }
   )
 })
+
+describe('A slash-matching regex parameter combined with child routes', () => {
+  it.each([
+    [
+      ['ALL', '/:r{.+}'],
+      ['GET', '/:p{.+}/x'],
+    ],
+    [
+      ['GET', '/:p{.+}/x'],
+      ['ALL', '/:r{.+}'],
+    ],
+    [
+      ['ALL', '/:r{.+}/*'],
+      ['GET', '/:p{.+}/x'],
+    ],
+    [
+      ['GET', '/:p{.+}/x'],
+      ['ALL', '/:r{.+}/*'],
+    ],
+    [
+      ['GET', '/:r{[a-z/]+}'],
+      ['GET', '/:p{[a-z/]+}/x'],
+    ],
+  ])('Should throw UnsupportedPathError for %j and %j', (first, second) => {
+    const router = new RegExpRouter<string>()
+    router.add(first[0], first[1], 'first')
+    expect(() => router.add(second[0], second[1], 'second')).toThrowError(
+      new UnsupportedPathError(second[1])
+    )
+  })
+
+  it('Should allow sibling descendant branches under a shared slash-matching parameter', () => {
+    const router = new RegExpRouter<string>()
+    router.add('GET', '/:r{.+}/y', 'y')
+    router.add('GET', '/:p{.+}/x', 'x')
+
+    const [res, stash] = router.match('GET', '/a/b/x')
+    expect(res.length).toBe(1)
+    expect(res[0][0]).toBe('x')
+    expect((stash as ParamStash)[(res[0][1] as ParamIndexMap)['p']]).toBe('a/b')
+  })
+
+  it('Should still allow single-segment regex parameters with terminal and child routes', () => {
+    const router = new RegExpRouter<string>()
+    router.add('ALL', '/:id{[0-9]+}', 'mw')
+    router.add('GET', '/:id{[0-9]+}/x', 'x')
+
+    const [res, stash] = router.match('GET', '/42/x')
+    expect(res.length).toBe(1)
+    expect(res[0][0]).toBe('x')
+    expect((stash as ParamStash)[(res[0][1] as ParamIndexMap)['id']]).toBe('42')
+  })
+})

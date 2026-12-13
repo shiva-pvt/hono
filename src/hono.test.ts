@@ -3695,3 +3695,47 @@ describe('A regex parameter that has a named group', () => {
     expect(await res.text()).toBe('123')
   })
 })
+
+describe('Middleware with a greedy regex param combined with greedy child routes', () => {
+  it('Should match subsequent route after app.use("/:r{.+}")', async () => {
+    const app = new Hono()
+    app.use('/:r{.+}', async (c, next) => {
+      c.header('x-r', c.req.param('r'))
+      await next()
+    })
+    app.get('/:p{.+}/x', (c) => c.text('OK:' + c.req.param('p')))
+    app.notFound((c) => c.text('NF', 404))
+
+    const res = await app.request('/a/b/x')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('OK:a/b')
+    expect(res.headers.get('x-r')).toBe('a/b/x')
+  })
+
+  it('Should match route registered before app.use("/:r{.+}")', async () => {
+    const app = new Hono()
+    app.get('/:p{.+}/x', (c) => c.text('OK:' + c.req.param('p')))
+    app.use('/:r{.+}', async (c, next) => {
+      c.header('x-r', c.req.param('r'))
+      await next()
+    })
+
+    const res = await app.request('/a/b/x')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('OK:a/b')
+  })
+
+  it('Should match subsequent route after app.use("/:r{.+}/*")', async () => {
+    const app = new Hono()
+    app.use('/:r{.+}/*', async (c, next) => {
+      c.header('x-r', c.req.param('r'))
+      await next()
+    })
+    app.get('/:p{.+}/x', (c) => c.text('OK:' + c.req.param('p')))
+
+    const res = await app.request('/a/b/x')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('OK:a/b')
+    expect(res.headers.get('x-r')).toBe('a/b/x')
+  })
+})

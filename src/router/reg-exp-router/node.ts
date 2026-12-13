@@ -14,6 +14,86 @@ export interface Context {
 
 const regExpMetaChars = new Set('.\\+*[^]$()')
 
+function canMatchSlash(regexpStr: string): boolean {
+  if (regexpStr === LABEL_REG_EXP_STR || regexpStr === PREFIXED_WILDCARD_REG_EXP_STR) {
+    return false
+  }
+  for (let i = 0; i < regexpStr.length; i++) {
+    const ch = regexpStr[i]
+    if (ch === '\\') {
+      const next = regexpStr[++i]
+      if (!next) {
+        break
+      }
+      if (next === 'D' || next === 'W' || next === 'S' || next === '/') {
+        return true
+      }
+      if (
+        next === 'p' ||
+        next === 'P' ||
+        next === 'x' ||
+        next === 'u' ||
+        (next >= '0' && next <= '7')
+      ) {
+        let esc = '\\' + next
+        if ((next === 'p' || next === 'P' || next === 'u') && regexpStr[i + 1] === '{') {
+          const end = regexpStr.indexOf('}', i + 2)
+          if (end !== -1) {
+            esc += regexpStr.slice(i + 1, end + 1)
+            i = end
+          }
+        } else if (next === 'x') {
+          esc += regexpStr.slice(i + 1, i + 3)
+          i += 2
+        } else if (next === 'u') {
+          esc += regexpStr.slice(i + 1, i + 5)
+          i += 4
+        } else if (next >= '0' && next <= '7') {
+          const octal = regexpStr.slice(i + 1, i + 3).match(/^[0-7]{0,2}/)
+          if (octal) {
+            esc += octal[0]
+            i += octal[0].length
+          }
+        }
+        try {
+          if (new RegExp(esc, next === 'p' || next === 'P' ? 'u' : '').test('/')) {
+            return true
+          }
+        } catch {
+          // ignore invalid escape fragments
+        }
+      }
+      continue
+    }
+    if (ch === '.' || ch === '/') {
+      return true
+    }
+    if (ch === '[') {
+      const start = i
+      for (i++; i < regexpStr.length; i++) {
+        if (regexpStr[i] === '\\') {
+          i++
+        } else if (regexpStr[i] === ']') {
+          break
+        }
+      }
+      if (new RegExp(regexpStr.slice(start, i + 1)).test('/')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function hasNonWildcardChild(children: Record<string, Node>): boolean {
+  for (const k in children) {
+    if (k !== ONLY_WILDCARD_REG_EXP_STR && k !== TAIL_WILDCARD_REG_EXP_STR) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Sort order:
  * 1. literal
@@ -50,7 +130,25 @@ export class Node {
   // handler index of a dynamic path, or -1 for a static path terminal
   #index?: number
   #varIndex?: number
+  #canMatchSlash?: boolean
   #children: Record<string, Node> = createNullObject()
+
+  #assertSlashChildAllowed(childKey: string): void {
+    if (!this.#canMatchSlash) {
+      return
+    }
+    if (childKey === ONLY_WILDCARD_REG_EXP_STR || childKey === TAIL_WILDCARD_REG_EXP_STR) {
+      if (hasNonWildcardChild(this.#children)) {
+        throw PATH_ERROR
+      }
+    } else if (
+      this.#index !== undefined ||
+      this.#children[ONLY_WILDCARD_REG_EXP_STR] ||
+      this.#children[TAIL_WILDCARD_REG_EXP_STR]
+    ) {
+      throw PATH_ERROR
+    }
+  }
 
   insert(
     tokens: readonly string[],
@@ -122,7 +220,15 @@ export class Node {
               }
             }
           }
+          node.#assertSlashChildAllowed(regexpStr)
           nextNode = node.#children[regexpStr] = new Node()
+          if (
+            regexpStr !== ONLY_WILDCARD_REG_EXP_STR &&
+            regexpStr !== TAIL_WILDCARD_REG_EXP_STR &&
+            canMatchSlash(regexpStr)
+          ) {
+            nextNode.#canMatchSlash = true
+          }
         }
         if (name !== '') {
           nextNode.#varIndex ??= context.varIndex++
@@ -141,6 +247,7 @@ export class Node {
               throw PATH_ERROR
             }
           }
+          node.#assertSlashChildAllowed(token)
           nextNode = node.#children[token] = new Node()
         }
       }
@@ -148,7 +255,10 @@ export class Node {
       node = nextNode
     }
 
-    if (node.#index !== undefined) {
+    if (
+      node.#index !== undefined ||
+      (node.#canMatchSlash && hasNonWildcardChild(node.#children))
+    ) {
       throw PATH_ERROR
     }
     node.#index = index
